@@ -21,6 +21,9 @@ import type { Candle, Signal } from "@/lib/easymoney/types";
 
 const TFS = ["1m", "5m", "15m", "1h", "4h", "1d"] as const;
 
+// engine timeframe -> TradingView interval code
+const TV_INTERVAL: Record<string, string> = { "1m": "1", "5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D" };
+
 export function ChartView() {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -30,6 +33,9 @@ export function ChartView() {
   // derived timeframe: user selection wins over the settings default
   const [tfOverride, setTfOverride] = useState<string | null>(null);
   const tf = tfOverride ?? settingsTf ?? "15m";
+  // chart source: the engine's own chart (with signal overlays) or the official
+  // TradingView live widget streaming BYBIT:XAUUSDT.P client-side
+  const [source, setSource] = useState<"engine" | "tv">("engine");
 
   const klines = useQuery({
     queryKey: ["klines", tf],
@@ -145,8 +151,47 @@ export function ChartView() {
     return cs.length ? cs[cs.length - 1] : null;
   }, [klines.data]);
 
+  // official Advanced Chart widget embed — TradingView streams the Bybit
+  // perpetual contract straight to the browser (unaffected by server-side
+  // network blocks on the exchange itself)
+  const tvUrl = useMemo(() => {
+    const params = new URLSearchParams({
+      symbol: "BYBIT:XAUUSDT.P",
+      interval: TV_INTERVAL[tf] ?? "15",
+      theme: "dark",
+      style: "1",
+      timezone: "Etc/UTC",
+      locale: "en",
+      toolbarbg: "09090b",
+      withdateranges: "1",
+      hideideas: "1",
+      hidesidetoolbar: "0",
+      utm_source: "easymoney-pro",
+    });
+    return `https://s.tradingview.com/widgetembed/?${params.toString()}`;
+  }, [tf]);
+
   return (
     <div className="space-y-3">
+      <div className="flex gap-1.5">
+        <button
+          onClick={() => setSource("engine")}
+          className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+            source === "engine" ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50" : "bg-zinc-900 text-zinc-400"
+          }`}
+        >
+          Engine signals
+        </button>
+        <button
+          onClick={() => setSource("tv")}
+          className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+            source === "tv" ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/50" : "bg-zinc-900 text-zinc-400"
+          }`}
+        >
+          TradingView live
+        </button>
+      </div>
+
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {TFS.map((t) => (
           <button
@@ -161,9 +206,28 @@ export function ChartView() {
         ))}
       </div>
 
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-1">
-        <div ref={containerRef} className="h-[380px] w-full" data-testid="chart-container" />
-      </div>
+      {source === "engine" ? (
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-1">
+          <div ref={containerRef} className="h-[380px] w-full" data-testid="chart-container" />
+        </div>
+      ) : (
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-1">
+          <iframe
+            key={tvUrl}
+            title="TradingView — BYBIT:XAUUSDT.P live chart"
+            src={tvUrl}
+            className="h-[380px] w-full rounded-xl"
+            style={{ border: 0 }}
+            allowFullScreen
+            loading="lazy"
+            data-testid="tv-widget"
+          />
+          <p className="px-2 py-1.5 text-[10px] text-zinc-500">
+            Live chart rendered by TradingView (BYBIT:XAUUSDT.P — Bybit perpetual) in your browser.
+            Engine signals keep using the engine&apos;s own verified feed.
+          </p>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-x-4 gap-y-1 px-1 text-[10px] text-zinc-500">
         <span><span className="mr-1 inline-block h-2 w-2 rounded-sm bg-sky-400" />Entry zone</span>
