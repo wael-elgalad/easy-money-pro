@@ -206,28 +206,31 @@ export function ChartView() {
         ))}
       </div>
 
-      {source === "engine" ? (
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-1">
-          <div ref={containerRef} className="h-[380px] w-full" data-testid="chart-container" />
-        </div>
-      ) : (
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-1">
-          <iframe
-            key={tvUrl}
-            title="TradingView — BYBIT:XAUUSDT.P live chart"
-            src={tvUrl}
-            className="h-[380px] w-full rounded-xl"
-            style={{ border: 0 }}
-            allowFullScreen
-            loading="lazy"
-            data-testid="tv-widget"
-          />
-          <p className="px-2 py-1.5 text-[10px] text-zinc-500">
-            Live chart rendered by TradingView (BYBIT:XAUUSDT.P — Bybit perpetual) in your browser.
-            Engine signals keep using the engine&apos;s own verified feed.
-          </p>
-        </div>
-      )}
+      {/*
+        Both panes stay MOUNTED and are toggled via CSS only. Unmounting the
+        engine chart's container while the chart-init effect ([] deps) does not
+        re-run leaves lightweight-charts painting into a detached element and
+        throws "Object is disposed" (fancy-canvas) — hiding instead keeps the
+        chart lifecycle intact. Side benefit: the TV widget keeps its state.
+      */}
+      <div className={source === "engine" ? "rounded-2xl border border-zinc-800 bg-zinc-950 p-1" : "hidden"}>
+        <div ref={containerRef} className="h-[380px] w-full" data-testid="chart-container" />
+      </div>
+      <div className={source === "tv" ? "rounded-2xl border border-zinc-800 bg-zinc-950 p-1" : "hidden"}>
+        <iframe
+          key={tvUrl}
+          title="TradingView — BYBIT:XAUUSDT.P live chart"
+          src={tvUrl}
+          className="h-[380px] w-full rounded-xl"
+          style={{ border: 0 }}
+          allowFullScreen
+          data-testid="tv-widget"
+        />
+        <p className="px-2 py-1.5 text-[10px] text-zinc-500">
+          Live chart rendered by TradingView (BYBIT:XAUUSDT.P — Bybit perpetual) in your browser.
+          Engine signals keep using the engine&apos;s own verified feed.
+        </p>
+      </div>
 
       <div className="flex flex-wrap gap-x-4 gap-y-1 px-1 text-[10px] text-zinc-500">
         <span><span className="mr-1 inline-block h-2 w-2 rounded-sm bg-sky-400" />Entry zone</span>
