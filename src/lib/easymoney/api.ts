@@ -14,12 +14,20 @@ import type {
 
 export const ENGINE_PORT = 3010;
 
+// Production: when NEXT_PUBLIC_ENGINE_URL is set at build time (engine hosted
+// separately, e.g. on Render), the browser calls the engine DIRECTLY and CORS
+// does the routing — required on Vercel, where rewrites proxy REST fine but
+// cannot upgrade WebSocket connections.
+// Empty (sandbox/local dev): relative paths + gateway XTransformPort as before.
+const ENGINE_BASE = (process.env.NEXT_PUBLIC_ENGINE_URL || "").replace(/\/+$/, "");
+
 // M2: when the engine has an API key configured, the frontend sends it on
 // every request (set NEXT_PUBLIC_API_KEY at build/dev time). Reading env here
 // is safe — only NEXT_PUBLIC_* values reach the client bundle.
 const API_KEY = process.env.NEXT_PUBLIC_API_KEY || "";
 
 function url(path: string): string {
+  if (ENGINE_BASE) return ENGINE_BASE + path;
   return `${path}${path.includes("?") ? "&" : "?"}XTransformPort=${ENGINE_PORT}`;
 }
 

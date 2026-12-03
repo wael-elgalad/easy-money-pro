@@ -1,0 +1,29 @@
+# Render Blueprint — hosts the Python trading engine (FastAPI + WebSocket).
+# The Next.js frontend deploys on Vercel from this same repository.
+#
+# Usage (one time):
+#   Render → New → Blueprint → select this repository → Apply.
+#   Render builds mini-services/trading-engine with its Dockerfile.
+#
+# After the first deploy, set in Render → easymoney-engine → Environment:
+#   CORS_ORIGINS = https://<your-project>.vercel.app   (tighter browser security)
+#   API_KEY      = <random secret, optional; if set, also set
+#                  NEXT_PUBLIC_API_KEY with the same value on Vercel>
+services:
+  - type: web
+    name: easymoney-engine
+    runtime: docker
+    region: frankfurt
+    plan: free
+    dockerfilePath: ./mini-services/trading-engine/Dockerfile
+    dockerContext: ./mini-services/trading-engine
+    healthCheckPath: /api/health
+    envVars:
+      - key: MARKET_DATA_PROVIDER
+        value: bybit
+      - key: SYMBOL
+        value: XAUUSDT
+      - key: CORS_ORIGINS
+        sync: false
+      - key: API_KEY
+        sync: false

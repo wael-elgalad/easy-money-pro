@@ -56,10 +56,17 @@ export function useLiveMarket(pollMs = 4000) {
 
     const connect = () => {
       if (closedRef.current) return;
-      const proto = window.location.protocol === "https:" ? "wss" : "ws";
       let ws: WebSocket;
       try {
-        ws = new WebSocket(`${proto}://${window.location.host}/ws?XTransformPort=${ENGINE_PORT}`);
+        // Production (NEXT_PUBLIC_ENGINE_URL set at build time): connect
+        // straight to the hosted engine — Vercel cannot proxy WS upgrades.
+        const engineBase = (process.env.NEXT_PUBLIC_ENGINE_URL || "").replace(/\/+$/, "");
+        if (engineBase) {
+          ws = new WebSocket(`${engineBase.replace(/^http/, "ws")}/ws`);
+        } else {
+          const proto = window.location.protocol === "https:" ? "wss" : "ws";
+          ws = new WebSocket(`${proto}://${window.location.host}/ws?XTransformPort=${ENGINE_PORT}`);
+        }
       } catch {
         startPolling();
         return;

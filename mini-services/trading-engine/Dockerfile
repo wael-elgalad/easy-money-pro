@@ -10,5 +10,5 @@ COPY alembic.ini .
 COPY alembic ./alembic
 COPY app ./app
 
-# run migrations then serve
-CMD alembic upgrade head && python -m uvicorn app.main:app --host 0.0.0.0 --port 3010
+# run migrations then serve (Render injects $PORT; 3010 keeps local/dev unchanged)
+CMD alembic upgrade head && python -m uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-3010}"

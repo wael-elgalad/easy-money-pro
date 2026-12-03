@@ -64,3 +64,8 @@ __pycache__/
 *.db-shm
 mini-services/trading-engine/data/
 /db/
+# sandbox workspace artifacts (not part of the app)
+download/
+upload/
+review_extracted/
+.zscripts/
