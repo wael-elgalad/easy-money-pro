@@ -8,6 +8,12 @@ import type { MarketState } from "./types";
 
 export type ConnState = "connecting" | "live" | "polling" | "offline";
 
+// If the WebSocket handshake neither opens nor fails within this window
+// (e.g. the engine is down and the dev server never answers the upgrade),
+// force-close it so the polling fallback kicks in instead of hanging on
+// "connecting" forever.
+const OPEN_TIMEOUT_MS = 4000;
+
 export interface LiveTicker extends MarketState {
   server_time: number;
 }
@@ -18,6 +24,7 @@ export function useLiveMarket(pollMs = 4000) {
   const [lastPush, setLastPush] = useState<{ kind: string; data: unknown } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closedRef = useRef(false);
 
   useEffect(() => {
@@ -58,11 +65,17 @@ export function useLiveMarket(pollMs = 4000) {
         return;
       }
       wsRef.current = ws;
+      const openTimer = setTimeout(() => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          try { ws.close(); } catch { /* triggers onclose -> polling */ }
+        }
+      }, OPEN_TIMEOUT_MS);
       const heartbeat = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) ws.send("ping");
       }, 25000);
 
       ws.onopen = () => {
+        clearTimeout(openTimer);
         if (closedRef.current) return ws.close();
         setConn("live");
         stopPolling();
@@ -91,10 +104,11 @@ export function useLiveMarket(pollMs = 4000) {
         }
       };
       ws.onclose = () => {
+        clearTimeout(openTimer);
         clearInterval(heartbeat);
         if (closedRef.current) return;
         startPolling();
-        setTimeout(connect, 5000);
+        reconnectRef.current = setTimeout(connect, 5000);
       };
       ws.onerror = () => {
         try { ws.close(); } catch { /* noop */ }
@@ -105,6 +119,7 @@ export function useLiveMarket(pollMs = 4000) {
     return () => {
       closedRef.current = true;
       stopPolling();
+      if (reconnectRef.current) clearTimeout(reconnectRef.current);
       if (wsRef.current) {
         try { wsRef.current.close(); } catch { /* noop */ }
       }

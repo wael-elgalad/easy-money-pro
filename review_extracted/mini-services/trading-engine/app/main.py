@@ -43,9 +43,33 @@ store = global_store
 async def lifespan(app: FastAPI):
     # --- startup ---
     Base.metadata.create_all(bind=engine)
-    provider = await manager.resolve()
-    await manager.verify_instrument()
-    await feed.start(["15m", "1h", "4h", "1d"])
+
+    # Resilient market-data startup: if no provider is reachable right now
+    # (network restrictions, both exchanges blocked), keep SERVING degraded
+    # instead of crashing — /api/health reports provider=null and a retry
+    # loop re-resolves automatically, so the UI shows a real status instead
+    # of the app being down entirely.
+    provider = None
+
+    async def _resolve_with_retry() -> None:
+        nonlocal provider
+        while provider is None:
+            try:
+                p = await manager.resolve()
+                await manager.verify_instrument()
+                await feed.start(["15m", "1h", "4h", "1d"])
+                provider = p
+                logging.getLogger("emp.startup").info(
+                    "market data ready — provider=%s symbol=%s tick=%s",
+                    provider.name, manager.symbol, manager.spec.tick_size if manager.spec else "?",
+                )
+            except Exception:
+                logging.getLogger("emp.startup").exception(
+                    "no market data provider reachable — serving degraded; retrying in 60s",
+                )
+                await asyncio.sleep(60)
+
+    _provider_task = asyncio.create_task(_resolve_with_retry())
 
     from app.services.orchestrator import init_orchestrator
 
@@ -58,14 +82,13 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_event_loop()
     # give backfill a moment, then build engine state
     loop.call_later(6, _rebuild_when_seeded)
-    logging.getLogger("emp.startup").info(
-        "Easy Money Pro backend up — provider=%s symbol=%s tick=%s",
-        provider.name, manager.symbol, manager.spec.tick_size if manager.spec else "?",
-    )
+    logging.getLogger("emp.startup").info("Easy Money Pro backend up (market data may still be resolving)")
     yield
     # --- shutdown ---
+    _provider_task.cancel()
     await feed.stop()
-    await provider.close()
+    if provider is not None:
+        await provider.close()
 
 
 app = FastAPI(title=settings.app_name, version=settings.version, lifespan=lifespan)
