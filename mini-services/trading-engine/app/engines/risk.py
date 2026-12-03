@@ -1,7 +1,7 @@
 """Risk Management Engine — position sizing on REAL verified contract specs.
 
-Core equations (quote-settled linear instruments; XAUUSDT on Bybit and
-XAUT-USDT spot are both 1 unit = 1 troy oz of quote exposure):
+Core equations (XAUUSDT on Bybit — quote-settled linear instrument,
+1 unit = 1 troy oz of quote exposure):
 
   Risk Amount   = Equity × Risk%
   Loss per Unit = |Entry − SL| × ContractMultiplier

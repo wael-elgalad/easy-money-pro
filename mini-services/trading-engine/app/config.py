@@ -30,12 +30,13 @@ class Settings(BaseSettings):
     database_url: Optional[str] = Field(default=None, validation_alias="EMP_DATABASE_URL")
 
     # --- Market data provider ---
-    # bybit  = primary (per product spec: XAUUSDT via Bybit v5)
-    # okx    = fallback gold feed used when Bybit is unreachable (sandbox networks block Bybit domains)
-    # auto   = probe Bybit, fall back to OKX
-    market_data_provider: str = "auto"
+    # bybit = the ONLY source (product spec: XAUUSDT via Bybit v5). The engine
+    # must analyse the same market the user trades — no cross-exchange fallback
+    # (the OKX spot-gold option carried a ~0.6% basis vs the Bybit perp and was
+    # removed on purpose; on restricted networks the UI shows a stale status
+    # instead of silently switching instruments).
+    market_data_provider: str = "bybit"
     symbol: str = "XAUUSDT"
-    fallback_symbol: str = "XAUT-USDT"  # used only when provider resolves to okx
     ws_upstream_enabled: bool = True
     backfill_limit: int = 300  # candles per timeframe fetched on startup / reconnect
 

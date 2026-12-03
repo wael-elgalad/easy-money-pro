@@ -1,8 +1,9 @@
 """Easy Money Pro — FastAPI application entrypoint.
 
 Startup sequence:
-  1. resolve the market data provider (bybit per spec; okx gold fallback when
-     bybit is unreachable from the network, e.g. in this sandbox);
+  1. resolve the market data provider (bybit XAUUSDT — the ONLY source per
+     product spec; no cross-exchange fallback so the engine always analyses
+     the same market the user trades);
   2. verify REAL instrument specs from the exchange API;
   3. backfill historical candles (REST) and start the upstream WebSocket feed;
   4. seed DB tables and start the signal orchestrator.
