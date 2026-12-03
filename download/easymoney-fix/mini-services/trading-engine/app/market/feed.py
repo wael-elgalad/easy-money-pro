@@ -39,6 +39,9 @@ class MarketFeed:
         self._stop = asyncio.Event()
         self._live_price: Optional[float] = None
         self._live_price_ts: Optional[int] = None
+        self._fail_streak = 0
+        self._last_failover = 0.0
+        self._ws_ok_ts = 0.0  # last time the upstream ws was connected
 
     # ------------------------------------------------------------------ API
     async def start(self, timeframes: Optional[List[str]] = None) -> None:
@@ -55,6 +58,10 @@ class MarketFeed:
             asyncio.create_task(self._rest_poll_loop())
         else:
             self._task = asyncio.create_task(self._rest_poll_loop())
+        # push the live ticker to connected UIs and watch provider health
+        self._ws_ok_ts = time.monotonic()
+        asyncio.create_task(self._ui_push_loop())
+        asyncio.create_task(self._provider_health_loop())
 
     async def _refresh_ticker(self) -> None:
         try:
@@ -191,6 +198,122 @@ class MarketFeed:
             except Exception as e:
                 log.error("rest poll failed: %s", e)
             await asyncio.sleep(5 if not healthy else 30)
+
+    # ------------------------------------------------- UI push + failover
+    async def _ui_push_loop(self) -> None:
+        """Broadcast the live ticker to connected UIs every ~2.5s.
+
+        The app-level WebSocket previously only pushed closed-candle analysis
+        (once every 15 minutes!) — the header price froze on the hello snapshot
+        while the LIVE badge stayed green. This loop makes the price tick."""
+        from app.services.notifications import hub  # local import avoids cycle
+
+        while not self._stop.is_set():
+            await asyncio.sleep(2.5)
+            if not hub.active or self._live_price is None:
+                continue
+            try:
+                await hub.broadcast({
+                    "type": "ticker",
+                    "symbol": manager.symbol,
+                    "provider": manager.provider.name if manager.provider else None,
+                    "price": self._live_price,
+                    "bid": self.ticker.get("bid") if self.ticker else None,
+                    "ask": self.ticker.get("ask") if self.ticker else None,
+                    "change_pct_24h": self.ticker.get("change_pct_24h") if self.ticker else None,
+                    "ts": int(time.time() * 1000),
+                })
+            except Exception as e:
+                log.debug("ui push failed: %s", e)
+
+    async def _provider_health_loop(self) -> None:
+        """Runtime failover, two triggers (auto mode only):
+          1. the price goes stale (~2.5 min) — the provider stopped delivering;
+          2. the upstream ws never (re)connects for 4 min while REST limps on —
+             the price then only crawls on the REST cadence, which users read
+             as "not live". A provider that CAN stream wins instead.
+        A geo-block can hit mid-session even when the boot probe passed."""
+        while not self._stop.is_set():
+            await asyncio.sleep(20)
+            if settings.market_data_provider.lower() != "auto" or manager.provider is None:
+                continue
+            if self._last_failover and time.monotonic() - self._last_failover < 600:
+                continue  # 10 min cooldown between attempts
+            if self.ws_connected:
+                self._ws_ok_ts = time.monotonic()
+            age_ms = (time.time() * 1000 - self._live_price_ts) if self._live_price_ts else None
+            price_dead = age_ms is not None and age_ms >= 150_000
+            ws_dead = (
+                settings.ws_upstream_enabled
+                and not self.ws_connected
+                and time.monotonic() - self._ws_ok_ts > 240
+            )
+            if not price_dead and not ws_dead:
+                self._fail_streak = 0
+                continue
+            self._fail_streak += 1
+            if self._fail_streak < 3:  # require ~60s of confirmed degraded feed
+                continue
+            log.warning(
+                "provider %s degraded (price_age=%.0fs ws_connected=%s) — attempting failover",
+                manager.provider.name, (age_ms or 0) / 1000, self.ws_connected,
+            )
+            try:
+                await self._failover()
+            except Exception as e:
+                log.error("provider failover failed: %s", e)
+            finally:
+                self._fail_streak = 0
+                self._last_failover = time.monotonic()
+
+    async def _failover(self) -> None:
+        """Swap the active provider for the other one, reseed state, restart the
+        upstream feed and rebuild engine state for the new symbol."""
+        from app.providers.bybit import BybitProvider
+        from app.providers.okx import OkxProvider
+        from app.services.orchestrator import orchestrator as orch_singleton
+        from app.services.notifications import hub
+
+        current = manager.provider.name if manager.provider else ""
+        other = OkxProvider() if current == "bybit" else BybitProvider()
+        try:
+            healthy = await other.ping()
+        except Exception:
+            healthy = False
+        if not healthy:
+            log.warning("failover target %s also unreachable — staying on %s", other.name, current)
+            await other.close()
+            return
+
+        if manager.provider:
+            await manager.provider.close()
+        manager.provider = other
+        manager.symbol = settings.symbol if other.name == "bybit" else settings.fallback_symbol
+        manager.bybit_blocked = other.name != "bybit"
+        manager.selection_note = f"runtime failover: {current} stopped delivering — switched to {other.name}"
+        await manager.verify_instrument()
+
+        # reseed candles for the NEW symbol and restart the upstream feed
+        self._live_price, self._live_price_ts = None, None
+        await self.backfill_all()
+        if self._task and settings.ws_upstream_enabled:
+            self._task.cancel()
+            self._task = asyncio.create_task(self._ws_loop())
+        await self._refresh_ticker()
+        self._ws_ok_ts = time.monotonic()  # fresh grace window for the new feed
+        if orch_singleton is not None:
+            orch_singleton.rebuild()
+
+        log.warning("failover complete — now on %s %s", manager.provider.name, manager.symbol)
+        try:
+            await hub.broadcast({
+                "type": "notification", "kind": "PROVIDER_FAILOVER", "severity": "warning",
+                "title": f"Data source switched to {other.name}",
+                "body": f"{current} stopped delivering — now streaming {manager.symbol} from {other.name}.",
+                "ts": int(time.time() * 1000),
+            })
+        except Exception:
+            pass
 
 
 # Module-level singletons shared across the app

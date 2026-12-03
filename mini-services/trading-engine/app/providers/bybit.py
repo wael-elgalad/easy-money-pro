@@ -13,6 +13,7 @@ import logging
 from datetime import datetime, timezone
 from typing import List, Optional
 
+from app.config import settings
 from app.providers.base import MarketDataProvider, ProviderError
 from app.schemas import Candle, InstrumentSpec
 
@@ -34,9 +35,17 @@ class BybitProvider(MarketDataProvider):
         return INTERVAL_MAP[timeframe]
 
     async def ping(self) -> bool:
+        """Probe the market-DATA endpoint (klines), not just public time — some
+        networks allow metadata routes while geo-blocking market data (403 on
+        /kline), which made `auto` pick a provider that could not actually
+        deliver candles (exact failure seen in this sandbox)."""
         try:
-            data = await self._get(f"{REST_BASE}/v5/market/time")
-            return data.get("retCode") == 0
+            data = await self._get(
+                f"{REST_BASE}/v5/market/kline",
+                params={"category": "linear", "symbol": settings.symbol, "interval": "15", "limit": 2},
+            )
+            rows = (data.get("result") or {}).get("list") or []
+            return data.get("retCode") == 0 and len(rows) > 0
         except Exception as e:  # network/DNS/geo-block
             log.info("bybit ping failed: %s", e)
             return False

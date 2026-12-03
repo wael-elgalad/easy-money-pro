@@ -1,7 +1,7 @@
 """Provider manager — resolves the ACTIVE market data source.
 
 Resolution order (MARKET_DATA_PROVIDER=auto):
-  1. bybit  (product spec) — probe /v5/market/time
+  1. bybit  (product spec) — probe the market-DATA endpoint (klines)
   2. okx    (real gold fallback for restricted networks, e.g. this sandbox)
 When a provider is forced via env, it is used as-is and failures surface loudly.
 The active provider + verified instrument specs are exposed to the UI so the
@@ -41,27 +41,51 @@ class ProviderManager:
             self.selection_note = f"forced by MARKET_DATA_PROVIDER={choice}"
             return provider
 
-        # auto: prefer Bybit per spec
+        # auto: prefer Bybit per spec — BUT only when it can actually STREAM.
+        # REST-only reachability is not enough for a live price (this sandbox
+        # allows bybit REST while blocking its ws handshake), so when bybit is
+        # REST-ok but ws-dead and okx is fully capable (REST + ws), okx wins.
         bybit = BybitProvider()
-        if await bybit.ping():
+        bybit_rest = await bybit.ping()
+        bybit_ws = await bybit.ws_ok() if bybit_rest else False
+        if bybit_rest and bybit_ws:
             self.provider = bybit
             self.symbol = settings.symbol
             self.selection_note = "bybit reachable — using bybit (spec default)"
             self.bybit_blocked = False
             return bybit
 
-        await bybit.close()
-        self.bybit_blocked = True
         okx = OkxProvider()
-        if await okx.ping():
+        okx_rest = await okx.ping()
+        okx_ws = await okx.ws_ok() if okx_rest else False
+        if bybit_rest and not (okx_rest and okx_ws):
+            # bybit REST works and okx cannot fully stream either — stay on
+            # bybit; the REST poll loop keeps the price fresh.
+            self.provider = bybit
+            self.symbol = settings.symbol
+            self.selection_note = "bybit REST reachable (ws blocked) — REST poll cadence"
+            self.bybit_blocked = False
+            return bybit
+
+        if okx_rest:
+            await bybit.close()
+            self.bybit_blocked = not bybit_rest
             self.provider = okx
             self.symbol = settings.fallback_symbol
-            self.selection_note = (
-                "bybit unreachable from this network — fell back to okx gold spot "
-                "(XAUT-USDT, 1 token = 1 troy oz). Set MARKET_DATA_PROVIDER=bybit on an unrestricted server."
-            )
+            if bybit_rest and not bybit_ws:
+                self.selection_note = (
+                    "bybit REST reachable but its ws is blocked — streaming live via okx gold spot "
+                    "(XAUT-USDT, 1 token = 1 troy oz, tracks XAUUSD closely)"
+                )
+            else:
+                self.selection_note = (
+                    "bybit unreachable from this network — fell back to okx gold spot "
+                    "(XAUT-USDT, 1 token = 1 troy oz). Set MARKET_DATA_PROVIDER=bybit on an unrestricted server."
+                )
             return okx
         await okx.close()
+        if bybit_rest:
+            await bybit.close()
         raise RuntimeError("no market data provider reachable (bybit and okx both failed)")
 
     def _instantiate(self, choice: str) -> MarketDataProvider:

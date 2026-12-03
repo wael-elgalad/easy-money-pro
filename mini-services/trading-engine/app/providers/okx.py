@@ -18,6 +18,7 @@ import time
 from datetime import datetime, timezone
 from typing import List
 
+from app.config import settings
 from app.providers.base import MarketDataProvider, ProviderError
 from app.schemas import Candle, InstrumentSpec
 
@@ -39,9 +40,15 @@ class OkxProvider(MarketDataProvider):
         return INTERVAL_MAP[timeframe]
 
     async def ping(self) -> bool:
+        """Probe the market-DATA endpoint (candles) — same rationale as the
+        bybit ping fix: the feed must be able to deliver actual klines."""
         try:
-            data = await self._get(f"{REST_BASE}/api/v5/public/time")
-            return data.get("code") == "0"
+            data = await self._get(
+                f"{REST_BASE}/api/v5/market/candles",
+                params={"instId": settings.fallback_symbol, "bar": "15m", "limit": 2},
+            )
+            rows = data.get("data") or []
+            return data.get("code") == "0" and len(rows) > 0
         except Exception as e:
             log.info("okx ping failed: %s", e)
             return False

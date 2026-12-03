@@ -83,6 +83,20 @@ class MarketDataProvider:
         raise NotImplementedError
 
     # --- websocket wiring (provider specific) ---
+    async def ws_ok(self, timeout: float = 5.0) -> bool:
+        """True when the upstream WS handshake actually succeeds from this
+        host. REST-only reachability is NOT enough for a 'live' price: some
+        networks geo-block the streaming handshake while REST keeps working,
+        which leaves the price crawling on the REST fallback cadence."""
+        try:
+            import websockets
+
+            async with websockets.connect(self.ws_url(), ping_interval=None, close_timeout=2) as ws:
+                await ws.close()
+            return True
+        except Exception:
+            return False
+
     def ws_url(self) -> str:
         raise NotImplementedError
 
