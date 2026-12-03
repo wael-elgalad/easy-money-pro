@@ -4,7 +4,7 @@ signal state machine end-to-end.
 State machine:
   NO_SETUP → SETUP_DETECTED → WATCH → MSS_CONFIRMED → WAITING_FOR_RETEST
            → ENTRY_READY → SIGNAL_ACTIVE → TARGET_1_HIT → TARGET_2_HIT
-                                        → STOP_LOSS_HIT
+                                        → STOP_LOSS_HIT | TARGET_1_HIT_CLOSED
   any pre-active state → SETUP_EXPIRED | SETUP_INVALIDATED
 
 Guarantees:
@@ -23,6 +23,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -92,6 +93,26 @@ class Orchestrator:
     def _htf(self, tf: str) -> str:
         return {"1m": "15m", "5m": "1h", "15m": "4h", "1h": "1d", "4h": "1d", "1d": "1d"}.get(tf, "4h")
 
+    def _update_htf_structure(self, symbol: str, tf: str) -> None:
+        """Keep a non-working timeframe's structure state current (H3 fix).
+
+        Replays history the first time the timeframe is seen, then advances
+        incrementally with each newly closed bar."""
+        candles = self.store.closed_candles(symbol, tf)
+        if len(candles) < 20:
+            return
+        from app.engines.indicators import atr_series
+        a_s = atr_series(candles, 14)
+        atr_val = a_s[-1] if not math.isnan(a_s[-1]) else 0.0
+        st = self.structure.get(tf)
+        if st is None:
+            st = StructureState()
+            for t in range(len(candles)):
+                st.process(candles, t, a_s[t] if t < len(a_s) and not math.isnan(a_s[t]) else 0.0)
+            self.structure[tf] = st
+        else:
+            st.process(candles, len(candles) - 1, atr_val)
+
     def _load_map(self) -> None:
         db = SessionLocal()
         try:
@@ -113,7 +134,10 @@ class Orchestrator:
 
     def _process(self, symbol: str, tf: str, candle: Candle) -> None:
         if tf != self.working_tf:
-            return  # HTF states are updated via rebuild()/analysis passes
+            # H3: HTF structure must stay live — update it on each closed HTF
+            # bar, otherwise the higher-timeframe trend freezes at boot values.
+            self._update_htf_structure(symbol, tf)
+            return
         candles = self.store.closed_candles(symbol, tf)
         if len(candles) < 40:
             return
@@ -272,7 +296,7 @@ class Orchestrator:
                     if row.status != cand.status and cand.status in ("MSS_CONFIRMED", "WAITING_FOR_RETEST", "ENTRY_READY"):
                         self._transition(db, row, cand.status, extra_reason=cand.reasons[-1] if cand.reasons else "")
                     row.score = score.total
-                    row.score_breakdown = score.model_dump()
+                    row.score_breakdown = self._breakdown(score, risk)
                     db.commit()
                 return
 
@@ -284,18 +308,39 @@ class Orchestrator:
                     "reject_reasons": score.reject_reasons,
                     "time": cand.created_at_ms,
                 })
-                # persist as invalidated so the UI can show why a scenario was rejected
-                row = self._make_row(cand, score, risk)
-                row.status = "SETUP_INVALIDATED"
-                row.rejection_reasons = score.reject_reasons
-                db.add(row)
-                db.commit()
+                # persist as invalidated so the UI can show why a scenario was
+                # rejected — but never re-insert (H1): scenario_key is unique
+                # and a duplicate INSERT aborts the whole candle pipeline.
+                existing = db.query(Signal).filter(Signal.scenario_key == cand.scenario_key).first()
+                if existing is None:
+                    row = self._make_row(cand, score, risk)
+                    row.status = "SETUP_INVALIDATED"
+                    row.rejection_reasons = score.reject_reasons
+                    db.add(row)
+                    try:
+                        db.commit()
+                    except IntegrityError:
+                        db.rollback()
+                        log.warning("rejected scenario raced on insert: %s", cand.scenario_key)
+                elif existing.status == "SETUP_INVALIDATED":
+                    existing.score = score.total
+                    existing.score_breakdown = self._breakdown(score, risk)
+                    existing.rejection_reasons = score.reject_reasons
+                    db.commit()
                 return
 
             row = self._make_row(cand, score, risk)
             db.add(row)
-            db.commit()
-            db.refresh(row)
+            try:
+                db.commit()
+                db.refresh(row)
+            except IntegrityError:
+                db.rollback()
+                log.warning("accepted scenario raced on insert: %s", cand.scenario_key)
+                raced = db.query(Signal).filter(Signal.scenario_key == cand.scenario_key).first()
+                if raced:
+                    self._signal_map[cand.scenario_key] = raced.id
+                return
             self._signal_map[cand.scenario_key] = row.id
             asyncio.get_event_loop().create_task(notifications.emit(
                 "REVERSAL_WATCH" if cand.setup_type == "REVERSAL" else "SETUP_DETECTED",
@@ -305,6 +350,14 @@ class Orchestrator:
             ))
         finally:
             db.close()
+
+    def _breakdown(self, score, risk) -> dict:
+        """Score breakdown enriched with the risk plan (H4 fix): the plan used
+        to be computed and then dropped, leaving the UI field always empty."""
+        breakdown = score.model_dump()
+        if risk is not None:
+            breakdown["risk_plan"] = risk.model_dump()
+        return breakdown
 
     def _make_row(self, cand: SetupCandidate, score, risk) -> Signal:
         return Signal(
@@ -323,7 +376,7 @@ class Orchestrator:
             risk_reward=cand.risk_reward,
             invalidation_level=cand.invalidation_level,
             score=score.total,
-            score_breakdown=score.model_dump(),
+            score_breakdown=self._breakdown(score, risk),
             gates=[g.model_dump() for g in score.gates],
             reasons=cand.reasons,
             rejection_reasons=score.reject_reasons,
@@ -387,6 +440,8 @@ class Orchestrator:
             db.close()
 
     def _track_trade(self, db: Session, row: Signal, candle: Candle) -> None:
+        if row.closed_at:
+            return  # already final — never re-account a closed trade (H2)
         long_ = row.direction == "LONG"
         plan = (row.score_breakdown or {}).get("risk_plan") or {}
         risk_amount = plan.get("risk_amount") or settings.account_equity * settings.risk_percent / 100.0
@@ -425,12 +480,18 @@ class Orchestrator:
             stop_now = row.stop_loss
             tp2 = row.tp2
             if (candle.l <= stop_now if long_ else candle.h >= stop_now):
-                # remaining 50% exits at break-even
-                row.pnl_r = round((row.pnl_r or 0) + pnl_r(row.entry_low if long_ else row.entry_high, 0.5), 2)
+                # remaining 50% exits at break-even → terminal state (H2 fix);
+                # the old code re-entered TARGET_1_HIT so pnl accumulated
+                # again on every subsequent candle.
+                be = row.entry_low if long_ else row.entry_high
+                row.pnl_r = round((row.pnl_r or 0) + pnl_r(be, 0.5), 2)
                 row.pnl_quote = round(risk_amount * row.pnl_r, 2)
+                self._transition(db, row, "TARGET_1_HIT_CLOSED", extra_reason="remaining 50% closed at break-even")
                 row.closed_at = datetime.fromtimestamp(candle.t / 1000, tz=timezone.utc)
-                self._transition(db, row, "TARGET_1_HIT_CLOSED" if False else "TARGET_1_HIT", extra_reason="remaining 50% closed at break-even")
-                row.closed_at = datetime.fromtimestamp(candle.t / 1000, tz=timezone.utc)
+                asyncio.get_event_loop().create_task(notifications.emit(
+                    "SIGNAL_CLOSED", f"Break-even close — {row.direction}",
+                    f"remaining 50% closed at BE {be:.2f} · net R {row.pnl_r}",
+                    signal_id=row.id, symbol=row.symbol))
                 return
             if (candle.h >= tp2 if long_ else candle.l <= tp2):
                 row.pnl_r = round((row.pnl_r or 0) + pnl_r(tp2, 0.5), 2)

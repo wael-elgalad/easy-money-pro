@@ -93,12 +93,16 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=settings.app_name, version=settings.version, lifespan=lifespan)
 
+_cors_origins = [o for o in settings.cors_list if o != "*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_list,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    # M3: "*" combined with allow_credentials=True reflects ANY origin with
+    # credentialed requests. Wildcard stays available for local-only setups
+    # but without credentials; explicit origins keep credentials enabled.
+    allow_origins=_cors_origins or ["*"],
+    allow_credentials=bool(_cors_origins),
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key"],
 )
 
 app.include_router(router)

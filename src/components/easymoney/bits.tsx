@@ -12,6 +12,7 @@ export function StatusChip({ status, className }: { status: string; className?: 
     TARGET_1_HIT: "bg-emerald-500/25 text-emerald-300 border-emerald-500/50",
     TARGET_2_HIT: "bg-emerald-500/35 text-emerald-200 border-emerald-400/60",
     STOP_LOSS_HIT: "bg-red-500/15 text-red-400 border-red-500/30",
+    TARGET_1_HIT_CLOSED: "bg-sky-500/15 text-sky-300 border-sky-500/30",
     SETUP_EXPIRED: "bg-zinc-500/15 text-zinc-400 border-zinc-500/30",
     SETUP_INVALIDATED: "bg-zinc-600/20 text-zinc-400 border-zinc-600/40",
   };

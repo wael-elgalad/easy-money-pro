@@ -30,8 +30,10 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files (can opt-in for committing if needed) — the documented template
+# MUST stay tracked (M8): setup is `cp .env.example .env`
 .env*
+!.env.example
 
 # vercel
 .vercel

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from app.providers.base import MarketDataProvider, ProviderError
@@ -66,7 +67,7 @@ class BybitProvider(MarketDataProvider):
             taker_fee_rate=0.00055,
             maker_fee_rate=0.0002,
             fee_source="bybit public tier-1 default (verify in account)",
-            verified_at=__import__("datetime").datetime.utcnow(),
+            verified_at=datetime.now(timezone.utc),
         )
 
     async def fetch_klines(self, symbol: str, timeframe: str, limit: int) -> List[Candle]:
@@ -91,7 +92,9 @@ class BybitProvider(MarketDataProvider):
                     l=float(row[3]),
                     c=float(row[4]),
                     v=float(row[5]),
-                    closed=int(row[0]) + self._ms(timeframe) <= int(data["result"]["list"][0][0]) or True,
+                    # closed is recomputed from the bucket boundary below —
+                    # the old `... or True` expression here was dead code
+                    closed=True,
                 )
             )
         # The newest row can be the still-open candle; mark it via bucket boundary:

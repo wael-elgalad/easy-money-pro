@@ -30,5 +30,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Install
         run: bun install
+      - name: Type check
+        run: bunx tsc --noEmit
       - name: Lint
         run: bun run lint

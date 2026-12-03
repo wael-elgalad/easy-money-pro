@@ -10,6 +10,7 @@ import {
   LineStyle,
   type IChartApi,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
   type SeriesMarker,
   type Time,
 } from "lightweight-charts";
@@ -24,7 +25,7 @@ export function ChartView() {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
-  const markersRef = useRef<ReturnType<typeof createSeriesMarkers> | null>(null);
+  const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const settingsTf = useUi((s) => s.settings?.timeframe);
   // derived timeframe: user selection wins over the settings default
   const [tfOverride, setTfOverride] = useState<string | null>(null);
@@ -98,7 +99,7 @@ export function ChartView() {
     const lines: { price: number; color: string; title: string; style: LineStyle }[] = [];
     if (active) {
       const long = active.direction === "LONG";
-      if (active.entry_low !== null) lines.push({ price: active.entry_high, color: "#60a5fa", title: "Entry▲", style: LineStyle.Solid });
+      if (active.entry_high !== null) lines.push({ price: active.entry_high, color: "#60a5fa", title: "Entry▲", style: LineStyle.Solid });
       if (active.entry_low !== null) lines.push({ price: active.entry_low, color: "#60a5fa", title: "Entry▼", style: LineStyle.Solid });
       if (active.stop_loss !== null) lines.push({ price: active.stop_loss, color: "#f87171", title: "SL", style: LineStyle.Dashed });
       if (active.tp1 !== null) lines.push({ price: active.tp1, color: "#34d399", title: "TP1", style: LineStyle.Dashed });
@@ -118,19 +119,18 @@ export function ChartView() {
     const candles = klines.data?.candles ?? [];
     const timeByIndex = new Map<number, number>();
     candles.forEach((c, i) => timeByIndex.set(i, c.t));
-    const markers: SeriesMarker<Time>[] = events
-      .map((e) => {
-        const t = timeByIndex.get(e.index);
-        if (!t) return null;
-        return {
-          time: (t / 1000) as Time,
-          position: e.direction === "bullish" ? ("belowBar" as const) : ("aboveBar" as const),
-          color: e.direction === "bullish" ? "#10b981" : "#ef4444",
-          shape: e.direction === "bullish" ? ("arrowUp" as const) : ("arrowDown" as const),
-          text: e.is_mss ? "MSS" : e.kind,
-        };
-      })
-      .filter((m): m is SeriesMarker<Time> => m !== null);
+    const markers: SeriesMarker<Time>[] = [];
+    for (const e of events) {
+      const t = timeByIndex.get(e.index);
+      if (!t) continue;
+      markers.push({
+        time: (t / 1000) as Time,
+        position: e.direction === "bullish" ? "belowBar" : "aboveBar",
+        color: e.direction === "bullish" ? "#10b981" : "#ef4444",
+        shape: e.direction === "bullish" ? "arrowUp" : "arrowDown",
+        text: e.is_mss ? "MSS" : e.kind,
+      });
+    }
     markersRef.current?.setMarkers(markers);
 
     return () => {

@@ -37,6 +37,10 @@
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "review_extracted",
+    "download",
+    "skills",
+    "examples"
   ]
 }

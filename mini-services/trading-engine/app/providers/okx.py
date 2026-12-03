@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List
 
 from app.providers.base import MarketDataProvider, ProviderError
@@ -65,12 +65,14 @@ class OkxProvider(MarketDataProvider):
             qty_step=float(it["lotSz"]),
             min_qty=float(it["minSz"]),
             max_qty=float(it.get("maxMktSz", 0) or 0),
-            min_notional=float(it.get("maxMktUsd", 0) and 5 or 5),  # okx spot min notional ~5 USDT (doc default)
+            # okx spot min notional ~5 USDT (doc default — the old `and 5 or 5`
+            # expression was dead code that always produced 5)
+            min_notional=5.0,
             contract_multiplier=1.0,
             taker_fee_rate=0.001,
             maker_fee_rate=0.0008,
             fee_source="okx spot tier-1 published rates",
-            verified_at=datetime.utcnow(),
+            verified_at=datetime.now(timezone.utc),
         )
 
     async def fetch_klines(self, symbol: str, timeframe: str, limit: int) -> List[Candle]:

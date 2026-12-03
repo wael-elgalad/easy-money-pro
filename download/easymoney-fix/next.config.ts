@@ -15,8 +15,9 @@ const nextConfig: NextConfig = {
       { source: "/ws", destination: `${ENGINE_URL}/ws` },
     ];
   },
+  // P1: tsc --noEmit is clean (enforced in CI) — type errors fail builds again.
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
   reactStrictMode: false,
 };

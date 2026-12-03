@@ -1,6 +1,8 @@
 :81 {
 	@transform_port_query {
-		query XTransformPort=*
+		# M4: only the app's own ports may be reached via the query-param
+		# transform — never proxy to arbitrary local ports.
+		query XTransformPort=3000 XTransformPort=3010
 	}
 
 	handle @transform_port_query {

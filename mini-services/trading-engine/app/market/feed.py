@@ -49,8 +49,10 @@ class MarketFeed:
         await self._refresh_ticker()
         if settings.ws_upstream_enabled:
             self._task = asyncio.create_task(self._ws_loop())
-            # keep 24h change / bid-ask fresh even on quiet markets
-            asyncio.create_task(self._ticker_refresh_loop())
+            # REST belt-and-braces: keeps candles/ticker fresh even when the
+            # upstream ws handshake is rejected or the feed goes quiet
+            # (adaptive 5s/30s cadence — see _rest_poll_loop)
+            asyncio.create_task(self._rest_poll_loop())
         else:
             self._task = asyncio.create_task(self._rest_poll_loop())
 
@@ -66,11 +68,6 @@ class MarketFeed:
             }
         except Exception as e:
             log.warning("ticker refresh failed: %s", e)
-
-    async def _ticker_refresh_loop(self) -> None:
-        while not self._stop.is_set():
-            await asyncio.sleep(60)
-            await self._refresh_ticker()
 
     async def stop(self) -> None:
         self._stop.set()
@@ -134,6 +131,11 @@ class MarketFeed:
                             sub = {"op": "subscribe", "args": [f"candle{provider.interval_code(tf)}:{manager.symbol}"]}
                         await ws.send(json.dumps(sub))
                     log.info("upstream ws connected: %s (%s %s)", provider.ws_url(), provider.name, manager.symbol)
+                    # M6: heal gaps on EVERY timeframe right after (re)connect —
+                    # the old code repaired only timeframes[0], and did it after
+                    # the backoff sleep, before any connection existed.
+                    for tf in self.timeframes:
+                        await self.repair_gaps(tf)
                     ping_payload, ping_every = provider.ws_ping_frames()
                     last_ping = time.monotonic()
 
@@ -161,8 +163,8 @@ class MarketFeed:
                 self.ws_connected = False
             await asyncio.sleep(backoff)
             backoff = min(backoff * 1.8, 60.0)
-            # after reconnect the loop re-subscribes; gaps repaired below once connected
-            await self.repair_gaps(self.timeframes[0])
+            # reconnection happens at the top of the loop; gap repair for all
+            # timeframes runs right after the (re)connect above (M6)
 
     def _handle_event(self, evt: dict) -> None:
         if evt.get("type") == "candle" and evt.get("symbol") == manager.symbol and evt.get("tf") in SUPPORTED_TIMEFRAMES:
@@ -174,19 +176,21 @@ class MarketFeed:
 
     # ------------------------------------------------- REST polling fallback
     async def _rest_poll_loop(self) -> None:
-        provider = manager.provider
+        """REST fallback for candles + ticker. Runs ALWAYS, even next to the
+        upstream ws: healthy ws → 30s freshness top-up; ws down or data stale
+        → 5s, so the UI never goes blind (resilience gap hit live: Bybit
+        rejects the ws handshake with HTTP 403 while REST keeps working)."""
         tf = self.timeframes[0]
         while not self._stop.is_set():
+            healthy = self.ws_connected and not self.store.is_stale(manager.symbol, tf, 2.0)
             try:
-                candles = await provider.fetch_klines(manager.symbol, tf, 3)
+                candles = await manager.provider.fetch_klines(manager.symbol, tf, 3)
                 for c in candles:
                     self.store.upsert(manager.symbol, tf, c)
-                tick = await provider.fetch_ticker(manager.symbol)
-                self._live_price = tick.price
-                self._live_price_ts = tick.ts
+                await self._refresh_ticker()
             except Exception as e:
                 log.error("rest poll failed: %s", e)
-            await asyncio.sleep(5)
+            await asyncio.sleep(5 if not healthy else 30)
 
 
 # Module-level singletons shared across the app

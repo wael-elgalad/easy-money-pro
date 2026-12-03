@@ -9,7 +9,7 @@ import type { Signal } from "@/lib/easymoney/types";
 
 function StatusStepper({ signal }: { signal: Signal }) {
   const steps = ["SETUP_DETECTED", "WATCH", "MSS_CONFIRMED", "WAITING_FOR_RETEST", "ENTRY_READY", "SIGNAL_ACTIVE", "TARGET_1_HIT", "TARGET_2_HIT"];
-  const terminal = ["STOP_LOSS_HIT", "SETUP_EXPIRED", "SETUP_INVALIDATED"];
+  const terminal = ["STOP_LOSS_HIT", "SETUP_EXPIRED", "SETUP_INVALIDATED", "TARGET_1_HIT_CLOSED"];
   if (terminal.includes(signal.status)) {
     return (
       <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400">
@@ -231,8 +231,8 @@ export function SignalsView() {
 
   const all = signals.data?.signals ?? [];
   const filtered = all.filter((s) => {
-    if (filter === "active") return !["SETUP_INVALIDATED", "SETUP_EXPIRED", "STOP_LOSS_HIT", "TARGET_2_HIT"].includes(s.status);
-    if (filter === "closed") return ["STOP_LOSS_HIT", "TARGET_1_HIT", "TARGET_2_HIT", "SETUP_EXPIRED", "SETUP_INVALIDATED"].includes(s.status);
+    if (filter === "active") return !["SETUP_INVALIDATED", "SETUP_EXPIRED", "STOP_LOSS_HIT", "TARGET_1_HIT_CLOSED", "TARGET_2_HIT"].includes(s.status);
+    if (filter === "closed") return ["STOP_LOSS_HIT", "TARGET_1_HIT_CLOSED", "TARGET_2_HIT", "SETUP_EXPIRED", "SETUP_INVALIDATED"].includes(s.status);
     return true;
   });
 

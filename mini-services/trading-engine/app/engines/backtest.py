@@ -8,6 +8,9 @@ Anti-bias rules enforced by design:
   - repainting is impossible: closed candles only.
 
 Fill & exit model:
+  - candidates are scored with the SAME engine as live (score_candidate):
+    mandatory gates G1/G2/G3/G5/G6 plus the window's min_score — G4 (R:R)
+    is enforced by the window's own min_rr so the grid can explore it;
   - entry is a limit inside the entry zone → filled when price trades into the
     zone (long: low ≤ zone_high), entry price = zone mid ± slippage;
   - pending orders expire after `expiry_bars`;
@@ -30,12 +33,13 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence
 
 from app.config import settings
-from app.engines.indicators import adx_series, atr_series
+from app.engines.indicators import adx_series, atr_series, percentile_rank
 from app.engines.liquidity import LiquidityState
 from app.engines.reversal import ReversalEngine
+from app.engines.scoring import score_candidate
 from app.engines.structure import StructureState
 from app.engines.trend import detect_trend_setup
-from app.schemas import Candle, InstrumentSpec, SetupCandidate
+from app.schemas import Candle, InstrumentSpec, LiquiditySnapshot, RegimeSnapshot, SetupCandidate, StructureSnapshot
 
 TF_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 
@@ -114,22 +118,76 @@ class BacktestEngine:
 
         # causal indicator series (indexed at t; no future data leaks)
         self.atr_s = atr_series(self.ltf, 14)
-        di_p, di_m, _ = adx_series(self.htf, 14)
-        self.htf_di_p = di_p
-        self.htf_di_m = di_m
+        self.ltf_di_p, self.ltf_di_m, self.ltf_adx = adx_series(self.ltf, 14)
+
+        # M5: HTF trend is replayed ONCE causally and indexed per LTF bar.
+        # The old code rebuilt the HTF structure from scratch on every bar
+        # (O(n·n_htf) — 5000 bars were impractically slow).
+        self.htf_trends: List[str] = []
+        htf_state = StructureState()
+        h_a = atr_series(self.htf, 14)
+        j = 0
+        for c in self.ltf:
+            cutoff = c.t + self.tf_ms
+            while j < len(self.htf) and self.htf[j].t + self.htf_ms <= cutoff:
+                atr_v = h_a[j] if j < len(h_a) and not math.isnan(h_a[j]) else 0.0
+                htf_state.process(self.htf, j, atr_v)
+                j += 1
+            self.htf_trends.append(htf_state.trend)
+
+        # M5: O(1) entry-time → index lookup (was a linear scan per closed trade)
+        self._time_idx = {c.t: i for i, c in enumerate(self.ltf)}
 
     # ------------------------------------------------------------ helpers
-    def _htf_trend_at(self, t: int) -> str:
-        """Structure trend of HTF using only HTF candles closed by ltf bar t."""
-        cutoff = self.ltf[t].t + self.tf_ms
-        state = StructureState()
-        a_s = atr_series(self.htf, 14)
-        for j, hc in enumerate(self.htf):
-            if hc.t + self.htf_ms > cutoff:
-                break
-            atr_v = a_s[j] if j < len(a_s) and not math.isnan(a_s[j]) else 0.0
-            state.process(self.htf, j, atr_v)
-        return state.trend
+    def _regime_at(self, t: int) -> RegimeSnapshot:
+        """Causal regime snapshot at bar t from the precomputed series —
+        identical math to analyze_regime() but O(1) per bar (M5)."""
+        a_s = self.atr_s
+        last_atr = a_s[t] if t < len(a_s) and not math.isnan(a_s[t]) else 0.0
+        price = self.ltf[t].c
+        atr_pct = (last_atr / price * 100) if price else 0.0
+        if t + 1 < 33:  # mirrors analyze_regime's insufficient-history branch
+            return RegimeSnapshot(
+                regime="TRANSITION", adx=0.0, plus_di=0.0, minus_di=0.0, atr=last_atr,
+                atr_pct=round(atr_pct, 3), atr_percentile=50.0, trend_direction="none",
+                notes=["insufficient history for full regime — treating as transition"],
+            )
+        hist = [v for v in a_s[max(0, t - 99): t + 1] if not math.isnan(v)]
+        atr_percentile = percentile_rank(hist, last_atr) if hist else 50.0
+        adx = self.ltf_adx[t] if t < len(self.ltf_adx) and not math.isnan(self.ltf_adx[t]) else 0.0
+        p_di = self.ltf_di_p[t] if t < len(self.ltf_di_p) and not math.isnan(self.ltf_di_p[t]) else 0.0
+        m_di = self.ltf_di_m[t] if t < len(self.ltf_di_m) and not math.isnan(self.ltf_di_m[t]) else 0.0
+        di_dir = "up" if p_di > m_di else ("down" if m_di > p_di else "none")
+
+        if atr_percentile >= 90:
+            regime = "HIGH_VOLATILITY"
+        elif atr_percentile <= 10 and adx < 25:
+            regime = "LOW_VOLATILITY"
+        elif adx >= 25:
+            regime = "TRENDING"
+        elif adx < 20:
+            regime = "RANGING"
+        else:
+            regime = "TRANSITION"
+        return RegimeSnapshot(
+            regime=regime, adx=round(adx, 2), plus_di=round(p_di, 2), minus_di=round(m_di, 2),
+            atr=last_atr, atr_pct=round(atr_pct, 3), atr_percentile=round(atr_percentile, 1),
+            trend_direction=di_dir, notes=[],
+        )
+
+    def _score_at(self, t: int, cand: SetupCandidate, structure: StructureState,
+                  liquidity: LiquidityState, htf_trend: str):
+        """H5: score candidates with the SAME engine as live (score_candidate),
+        using only information available at bar t."""
+        return score_candidate(
+            cand, self.ltf[: t + 1], self.htf, htf_trend, self._regime_at(t),
+            StructureSnapshot(trend=structure.trend, swings=structure.swings[-10:],
+                              events=structure.events[-12:],
+                              last_swing_high=structure.last_swing_high,
+                              last_swing_low=structure.last_swing_low),
+            LiquiditySnapshot(levels=liquidity.levels, sweeps=liquidity.sweeps[-8:]),
+            self.spec.tick_size or 0.01, None, tf_seconds=self.tf_ms // 1000,
+        )
 
     def _size_position(self, entry: float, sl: float) -> Optional[tuple]:
         risk_amount = self.p.equity * self.p.risk_percent / 100.0
@@ -176,7 +234,7 @@ class BacktestEngine:
             if t % 10 == 0:
                 liquidity.rebuild_static_levels(self.ltf[max(0, t - 150): t + 1], atr_val)
             liquidity.detect_sweeps(self.ltf, t)
-            htf_trend = self._htf_trend_at(t)
+            htf_trend = self.htf_trends[t]
             reversal.process_bar(self.ltf, t, structure, liquidity, htf_trend, atr_val)
 
             # ----- new candidates -----
@@ -197,6 +255,15 @@ class BacktestEngine:
                     if cand.status == "WATCH":
                         continue  # wait for MSS/entry readiness
                     if cand.risk_reward < min_rr:
+                        continue
+                    # H5: apply the live scoring engine — mandatory gates
+                    # (G1/G2/G3/G5/G6) plus the window's min_score. G4 (R:R)
+                    # is enforced above by the window's own min_rr so the
+                    # walk-forward grid can explore it.
+                    score = self._score_at(t, cand, structure, liquidity, htf_trend)
+                    if not all(g.passed for g in score.gates if not g.name.startswith("G4")):
+                        continue
+                    if score.total < min_score:
                         continue
                     sized = self._size_position((cand.entry_low + cand.entry_high) / 2, cand.stop_loss)
                     if not sized:
@@ -296,10 +363,7 @@ class BacktestEngine:
         return trades
 
     def _idx_of_time(self, ts: int) -> int:
-        for i, c in enumerate(self.ltf):
-            if c.t == ts:
-                return i
-        return 0
+        return self._time_idx.get(ts, 0)
 
     def _resolve_with_sub(self, pos: Position, sub: Sequence[Candle], parent: Candle, p: BTParams):
         """Resolve same-bar SL/TP ordering using 1m candles of the parent bar."""

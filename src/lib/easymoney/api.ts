@@ -14,6 +14,11 @@ import type {
 
 export const ENGINE_PORT = 3010;
 
+// M2: when the engine has an API key configured, the frontend sends it on
+// every request (set NEXT_PUBLIC_API_KEY at build/dev time). Reading env here
+// is safe — only NEXT_PUBLIC_* values reach the client bundle.
+const API_KEY = process.env.NEXT_PUBLIC_API_KEY || "";
+
 function url(path: string): string {
   return `${path}${path.includes("?") ? "&" : "?"}XTransformPort=${ENGINE_PORT}`;
 }
@@ -21,7 +26,11 @@ function url(path: string): string {
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url(path), {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(API_KEY ? { "X-API-Key": API_KEY } : {}),
+      ...(init?.headers ?? {}),
+    },
     cache: "no-store",
   });
   if (!res.ok) {

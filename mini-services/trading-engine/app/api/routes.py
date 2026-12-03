@@ -7,12 +7,14 @@ Mutating endpoints require X-API-Key when settings.api_key is configured.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 import asyncio
+from collections import defaultdict, deque
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Dict, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 log = logging.getLogger("emp.api")
@@ -233,8 +235,32 @@ async def analytics(timeframe: Optional[str] = None, db: Session = Depends(get_d
 
 
 # ------------------------------------------------------------------ backtest
-@router.post("/backtest/run")
-async def backtest_run(body: dict, db: Session = Depends(get_db)):
+# M1: this endpoint writes to the DB and runs a CPU-heavy walk-forward, so it
+# is protected by the API key (when configured) plus a simple per-IP rate limit.
+_backtest_hits: Dict[str, Deque[float]] = defaultdict(deque)
+BACKTEST_RATE_LIMIT = 5
+BACKTEST_RATE_WINDOW = 60.0
+
+
+def enforce_backtest_rate(ip: str) -> None:
+    """Simple sliding-window per-IP limiter for the heavy backtest endpoint."""
+    now = time.monotonic()
+    for k in list(_backtest_hits):
+        dq = _backtest_hits[k]
+        while dq and now - dq[0] > BACKTEST_RATE_WINDOW:
+            dq.popleft()
+        if not dq:
+            del _backtest_hits[k]
+    dq = _backtest_hits[ip]
+    if len(dq) >= BACKTEST_RATE_LIMIT:
+        raise HTTPException(429, f"backtest rate limit reached ({BACKTEST_RATE_LIMIT}/min) — retry shortly")
+    dq.append(now)
+
+
+@router.post("/backtest/run", dependencies=[Depends(check_api_key)])
+async def backtest_run(body: dict, request: Request, db: Session = Depends(get_db)):
+    enforce_backtest_rate(request.client.host if request.client else "?")
+
     tf = body.get("timeframe", settings.default_timeframe)
     bars = int(body.get("bars", 1500))
     bars = max(200, min(bars, 5000))

@@ -122,17 +122,34 @@ def compute_plan(
             f"effective risk {qty * stop_distance:.2f} < budget {risk_amount:.2f}"
         )
 
-    # --- fees & net R (taker both legs + slippage) ---
+    # --- fees & net R (taker both legs; slippage on entry & stop fills) ---
     slip = slip_ticks * tick
-    effective_risk = qty * stop_distance if qty > 0 else risk_amount
+    if qty > 0 and direction in ("LONG", "SHORT"):
+        # M7: slippage enters the math, not just the prose — a taker entry
+        # fills one slip beyond the zone mid and a stop exit one slip beyond
+        # the stop; TP legs are maker limits and see no slippage.
+        entry_fill = entry_r + slip if direction == "LONG" else entry_r - slip
+        tp1_dist = abs(tp1_r - entry_fill)
+        tp2_dist = abs(tp2_r - entry_fill)
+        sl_fill = sl_r - slip if direction == "LONG" else sl_r + slip
+        sl_dist = abs(entry_fill - sl_fill)
+    else:
+        tp1_dist = abs(tp1_r - entry_r)
+        tp2_dist = abs(tp2_r - entry_r)
+        sl_dist = stop_distance
     fees = (qty * entry_r * taker) + (qty * tp1_r * taker * 0.5) + (qty * tp2_r * taker * 0.5)
-    gross_tp = qty * abs(tp1_r - entry_r) * 0.5 + qty * abs(tp2_r - entry_r) * 0.5
-    gross_sl = qty * stop_distance
+    gross_tp = qty * tp1_dist * 0.5 + qty * tp2_dist * 0.5
+    gross_sl = qty * sl_dist
+    # R is normalised by the ACTUAL risked capital including slippage, so a
+    # stop-out reads ≈ −1R (fees make it slightly worse), like real execution.
+    effective_risk = qty * sl_dist if qty > 0 else risk_amount
     net_r_tp1 = (gross_tp - fees) / effective_risk if effective_risk else 0
     net_r_tp2 = (gross_tp * 2 - fees) / effective_risk if effective_risk else 0  # full move at TP2
     net_r_sl = -(gross_sl + fees) / effective_risk if effective_risk else 0
     computations.append(
-        f"fees ≈ {fees:.2f} (taker {taker*100:.3f}% on entry + exits, slippage {slip:.2f}/unit)"
+        f"fees ≈ {fees:.2f} (taker {taker*100:.3f}% on entry + exits); "
+        f"slippage {slip:.2f}/unit applied to entry & stop fill prices; "
+        f"effective risk {effective_risk:.2f}"
     )
 
     partial_plan = [
