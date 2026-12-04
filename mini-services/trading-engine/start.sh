@@ -27,12 +27,16 @@ if [ -z "$PY" ]; then
   fi
 fi
 
-# engine dependencies present?
+# engine dependencies present? if not, install them automatically from the
+# in-repo requirements.txt (fresh machines / recycled sandboxes lose system
+# site-packages — self-heal instead of failing the app's dev startup)
 if ! "$PY" -c "import uvicorn, fastapi, sqlalchemy" >/dev/null 2>&1; then
-  echo "[emp] ERROR: engine dependencies missing — run:"
-  echo "       pip install -r mini-services/trading-engine/requirements.txt"
-  echo "       then start the app again (npm run dev)."
-  exit 1
+  echo "[emp] engine dependencies missing — installing requirements.txt automatically..."
+  "$PY" -m pip install -q -r requirements.txt || {
+    echo "[emp] ERROR: automatic install failed — run manually:"
+    echo "       pip install -r mini-services/trading-engine/requirements.txt"
+    exit 1
+  }
 fi
 
 mkdir -p data

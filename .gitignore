@@ -71,7 +71,6 @@ review_extracted/
 .zscripts/
 
 sandbox helper scripts
-scripts/
 
 # npm lockfile is generated at install time (npm install / Vercel build)
 package-lock.json
@@ -79,3 +78,6 @@ package-lock.json
 # sandbox scratch (never commit)
 .tmp/
 tool-results/
+
+# device-flow push helper is sandbox-specific — keep out of the repo
+scripts/gh_device_push.sh
