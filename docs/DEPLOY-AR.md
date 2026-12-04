@@ -13,12 +13,12 @@
 
 ## الخطوة 1 — رفع الكود إلى GitHub (منتهية تلقائياً)
 
-الكود مرفوع على: `https://github.com/wael-elgalad/easymoney` (مستودع خاص).
+الكود مرفوع على: `https://github.com/wael-elgalad/easy-money-pro`.
 
 ## الخطوة 2 — نشر المحرك على Render
 
 1. ادخل [render.com](https://render.com) وسجّل بحساب GitHub.
-2. **New → Blueprint** واختر مستودع `easymoney`.
+2. **New → Blueprint** واختر مستودع `easy-money-pro`.
 3. سيعرض Render الخدمة `easymoney-engine` المعرفة في `render.yaml` — اضغط **Apply**.
 4. انتظر البناء (~5 دقائق). ستحصل على رابط مثل: `https://easymoney-engine.onrender.com`
 5. تحقق: افتح `https://easymoney-engine.onrender.com/api/health` — يجب أن يرجع JSON فيه حالة السوق.
@@ -35,7 +35,7 @@
 ## الخطوة 3 — نشر الواجهة على Vercel
 
 1. ادخل [vercel.com](https://vercel.com) وسجّل بحساب GitHub.
-2. **Add New → Project** واختر مستودع `easymoney`.
+2. **Add New → Project** واختر مستودع `easy-money-pro`.
 3. Vercel يكتشف Next.js تلقائياً — لا تغيّر إعدادات البناء.
 4. قبل الضغط على Deploy أضف متغير البيئة (Environment Variable):
 
