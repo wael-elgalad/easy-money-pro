@@ -72,3 +72,6 @@ review_extracted/
 
 sandbox helper scripts
 scripts/
+
+# npm lockfile is generated at install time (npm install / Vercel build)
+package-lock.json
