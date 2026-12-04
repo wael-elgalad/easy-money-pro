@@ -72,9 +72,22 @@ export function useLiveMarket(pollMs = 4000) {
         return;
       }
       wsRef.current = ws;
+      let hardTimer: ReturnType<typeof setTimeout> | null = null;
       const openTimer = setTimeout(() => {
         if (ws.readyState !== WebSocket.OPEN) {
-          try { ws.close(); } catch { /* triggers onclose -> polling */ }
+          try { ws.close(); } catch { /* noop */ }
+          // Some proxies hold the upgrade open without ever completing it,
+          // and mobile browsers throttle timers in background tabs, so the
+          // close event may never arrive. Guarantee the polling fallback
+          // ourselves instead of hanging on "connecting".
+          hardTimer = setTimeout(() => {
+            if (!closedRef.current && wsRef.current === ws && ws.readyState !== WebSocket.OPEN) {
+              wsRef.current = null;
+              startPolling();
+              // keep retrying the WS periodically; onopen stops polling
+              reconnectRef.current = setTimeout(connect, 8000);
+            }
+          }, 2000);
         }
       }, OPEN_TIMEOUT_MS);
       const heartbeat = setInterval(() => {
@@ -83,7 +96,8 @@ export function useLiveMarket(pollMs = 4000) {
 
       ws.onopen = () => {
         clearTimeout(openTimer);
-        if (closedRef.current) return ws.close();
+        if (hardTimer) clearTimeout(hardTimer);
+        if (closedRef.current || wsRef.current !== ws) return ws.close();
         setConn("live");
         stopPolling();
         // initial REST snapshot so the UI paints with data immediately
@@ -112,9 +126,13 @@ export function useLiveMarket(pollMs = 4000) {
       };
       ws.onclose = () => {
         clearTimeout(openTimer);
+        if (hardTimer) clearTimeout(hardTimer);
         clearInterval(heartbeat);
-        if (closedRef.current) return;
+        // ignore events from orphaned sockets (StrictMode double-mount /
+        // replaced connections) — only the tracked socket drives state
+        if (closedRef.current || wsRef.current !== ws) return;
         startPolling();
+        if (reconnectRef.current) clearTimeout(reconnectRef.current);
         reconnectRef.current = setTimeout(connect, 5000);
       };
       ws.onerror = () => {
@@ -129,6 +147,7 @@ export function useLiveMarket(pollMs = 4000) {
       if (reconnectRef.current) clearTimeout(reconnectRef.current);
       if (wsRef.current) {
         try { wsRef.current.close(); } catch { /* noop */ }
+        wsRef.current = null;
       }
     };
   }, [pollMs]);
