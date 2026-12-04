@@ -150,23 +150,35 @@ class BybitProvider(MarketDataProvider):
             parts = msg["topic"].split(".")
             tf_code, sym = parts[1], parts[2]
             tf = {v: k for k, v in INTERVAL_MAP.items()}.get(tf_code)
-            for row in msg.get("data", []):  # [start, open, high, low, close, volume, turnover, confirm, ts]
-                events.append(
-                    {
-                        "type": "candle",
-                        "tf": tf,
-                        "symbol": sym,
-                        "candle": Candle(
-                            t=int(row[0]),
-                            o=float(row[1]),
-                            h=float(row[2]),
-                            l=float(row[3]),
-                            c=float(row[4]),
-                            v=float(row[5]),
-                            closed=bool(row[6]),  # confirm flag
-                        ),
-                    }
-                )
+            for row in msg.get("data", []):
+                # Bybit v5 WS kline rows are DICTS with named keys:
+                # {"start", "open", "high", "low", "close", "volume",
+                #  "turnover", "confirm", "timestamp"} — unlike the REST
+                # /v5/market/kline rows which are arrays. The old code
+                # indexed row[0..6], raising KeyError: 0 on the FIRST
+                # kline message and killing the upstream WS on every
+                # reconnect (engine silently fell back to REST-only).
+                if isinstance(row, dict):
+                    candle = Candle(
+                        t=int(row["start"]),
+                        o=float(row["open"]),
+                        h=float(row["high"]),
+                        l=float(row["low"]),
+                        c=float(row["close"]),
+                        v=float(row["volume"]),
+                        closed=bool(row.get("confirm", False)),
+                    )
+                else:  # defensive: array-style rows if ever delivered
+                    candle = Candle(
+                        t=int(row[0]),
+                        o=float(row[1]),
+                        h=float(row[2]),
+                        l=float(row[3]),
+                        c=float(row[4]),
+                        v=float(row[5]),
+                        closed=bool(row[7]) if len(row) > 7 else False,
+                    )
+                events.append({"type": "candle", "tf": tf, "symbol": sym, "candle": candle})
         elif msg.get("topic", "").startswith("publicTrade."):
             sym = msg["topic"].split(".", 1)[1]
             for trade in msg.get("data", []):

@@ -156,6 +156,18 @@ class MarketFeed:
                     try:
                         async for raw in ws:
                             self.last_ws_msg_ts = int(time.time() * 1000)
+                            # Bybit server pings must be answered (echo the same
+                            # message back) or the server eventually drops the
+                            # connection. ACK responses to OUR pings carry
+                            # success:true — those must NOT be echoed (feedback loop).
+                            if isinstance(raw, str) and raw.lstrip().startswith("{"):
+                                try:
+                                    probe = json.loads(raw)
+                                except ValueError:
+                                    probe = None
+                                if isinstance(probe, dict) and probe.get("op") == "ping" and not probe.get("success"):
+                                    await ws.send(raw)
+                                    continue
                             for evt in provider.parse_ws_message(raw if isinstance(raw, str) else raw.decode()):
                                 self._handle_event(evt)
                     finally:
@@ -163,7 +175,10 @@ class MarketFeed:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log.warning("upstream ws error: %s — reconnecting in %.0fs", e, backoff)
+                log.warning(
+                    "upstream ws error: %s: %r — reconnecting in %.0fs",
+                    type(e).__name__, e, backoff, exc_info=True,
+                )
             finally:
                 self.ws_connected = False
             await asyncio.sleep(backoff)
