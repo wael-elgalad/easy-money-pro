@@ -69,3 +69,6 @@ download/
 upload/
 review_extracted/
 .zscripts/
+
+sandbox helper scripts
+scripts/
