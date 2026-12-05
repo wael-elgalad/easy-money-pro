@@ -29,14 +29,22 @@ fi
 
 # engine dependencies present? if not, install them automatically from the
 # in-repo requirements.txt (fresh machines / recycled sandboxes lose system
-# site-packages — self-heal instead of failing the app's dev startup)
+# site-packages — self-heal instead of failing the app's dev startup).
+# Retry: right after a sandbox boot the network may not be up yet, so a
+# single pip attempt can fail while a retried one succeeds.
 if ! "$PY" -c "import uvicorn, fastapi, sqlalchemy" >/dev/null 2>&1; then
   echo "[emp] engine dependencies missing — installing requirements.txt automatically..."
-  "$PY" -m pip install -q -r requirements.txt || {
-    echo "[emp] ERROR: automatic install failed — run manually:"
+  ok=""
+  for attempt in 1 2 3; do
+    if "$PY" -m pip install -q -r requirements.txt; then ok=1; break; fi
+    echo "[emp] pip attempt $attempt failed — retrying in 5s (boot network may not be ready)..."
+    sleep 5
+  done
+  if [ -z "$ok" ]; then
+    echo "[emp] ERROR: automatic install failed after 3 attempts — run manually:"
     echo "       pip install -r mini-services/trading-engine/requirements.txt"
     exit 1
-  }
+  fi
 fi
 
 mkdir -p data
